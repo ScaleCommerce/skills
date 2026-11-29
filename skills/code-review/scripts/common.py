@@ -10,6 +10,7 @@ Two goals:
    once instead of in every script.
 """
 import os
+import re
 import subprocess
 
 # Exact directory names to prune when walking outside a git repo.
@@ -27,6 +28,16 @@ SKIP_SUFFIXES = ('.min.js', '.min.css', '.map', '.lock', '.snap')
 SKIP_BASENAMES = {'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml',
                   'composer.lock', 'Cargo.lock', 'poetry.lock', 'uv.lock',
                   'Gemfile.lock'}
+
+TEST_PATH = re.compile(
+    r'(^|/)(tests?|__tests__|spec|specs|e2e|fixtures)(/|$)|\.(test|spec)\.|_test\.'
+    r'|(^|/)test_[^/]*\.py$|Test\.(php|java|kt|cs)$')
+
+
+def is_test_path(path):
+    """True for files that exist to test other files."""
+    return bool(TEST_PATH.search(path.replace(os.sep, '/')))
+
 
 MAX_FILE_BYTES = 1_000_000  # files larger than this are almost never hand-written
 
@@ -58,7 +69,8 @@ def _wanted(path, extensions):
     base = os.path.basename(path)
     if base in SKIP_BASENAMES or base.endswith(SKIP_SUFFIXES):
         return False
-    if '.generated.' in base or base.endswith('.d.ts'):
+    if ('.generated.' in base or '.gen.' in base
+            or base.endswith(('.d.ts', '_pb2.py', '.pb.go'))):
         return False
     if extensions is not None and not any(base.endswith(e) for e in extensions):
         return False

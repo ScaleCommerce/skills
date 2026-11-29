@@ -12,7 +12,7 @@ A collection of AI coding skills for the ScaleCommerce team, installed by symlin
 skills/
 ├── code-review/
 │   ├── SKILL.md                — Automated code quality analysis
-│   ├── scripts/                — Dupe detection, inconsistency, complexity, security, doc-drift, cascade map
+│   ├── scripts/                — Dupe detection, inconsistency, complexity, security, doc-drift, cascade map, single-use machinery
 │   └── evals/                  — Test prompts + assertions for the review behaviours (see Evaluating Skill Changes)
 ├── frontend-design/
 │   └── SKILL.md                — UI design (fork of anthropics/claude-code plugin, see Updating Skills)

@@ -23,6 +23,159 @@ def add(severity, msg):
 
 
 # ---------------------------------------------------------------------------
+# VULNERABILITY AUDITS
+# ---------------------------------------------------------------------------
+# Every audit ends in exactly one of three states, and the report prints which.
+# This used to be `except: pass` in twelve places: a missing tool, a timeout,
+# output that would not parse and an npm error object all fell through to
+# "No dependency health issues found." — an all-clear for a check that never ran.
+
+audits = []  # (tool, 'clean' | 'found' | 'not run', detail)
+NODE_LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
+                  "yarn.lock", "bun.lock", "bun.lockb")
+
+
+class AuditUnreadable(Exception):
+    """The tool ran but its output does not say whether anything is vulnerable."""
+
+
+def _first_line(text):
+    lines = [l.strip() for l in (text or '').splitlines() if l.strip()]
+    return lines[0][:120] if lines else ''
+
+
+def _json(result):
+    try:
+        return json.loads(result.stdout or '')
+    except json.JSONDecodeError:
+        why = _first_line(result.stderr) or _first_line(result.stdout) or 'no output'
+        raise AuditUnreadable(f"exit {result.returncode}, unreadable output: {why}")
+
+
+def node_audit_finding(tool):
+    """Interpreter for `npm audit --json` and `pnpm audit --json`, which share
+    a shape: counts by severity under metadata.vulnerabilities."""
+    def interpret(result):
+        audit = _json(result)
+        # No lockfile, registry unreachable, auth failure: both tools report
+        # these as a JSON error object with no vulnerability counts in it.
+        if isinstance(audit, dict) and audit.get("error"):
+            err = audit["error"]
+            raise AuditUnreadable(
+                f"{err.get('code', 'error')}: {_first_line(err.get('summary') or err.get('message'))}")
+        counts = audit.get("metadata", {}).get("vulnerabilities")
+        if counts is None:
+            raise AuditUnreadable("no vulnerability counts in output")
+        critical, high = counts.get("critical", 0), counts.get("high", 0)
+        if critical or high:
+            return ("critical", f"{tool}: {critical} critical, {high} high vulnerabilities — run `{tool}` for details")
+        if counts.get("moderate", 0):
+            return ("medium", f"{tool}: {counts['moderate']} moderate vulnerabilities")
+        return None
+    return interpret
+
+
+npm_audit_finding = node_audit_finding("npm audit")
+
+
+def node_audit_plan(lockfiles):
+    """(tool, command or None, reason) for the lockfile a project actually has.
+
+    `npm audit` reads only npm's lockfile, so running it on a pnpm project
+    answers ENOLOCK. Pick the auditor by lockfile; where this script cannot
+    read the tool's output, say so instead of running the wrong one.
+    """
+    if "package-lock.json" in lockfiles or "npm-shrinkwrap.json" in lockfiles:
+        return ("npm audit", ["npm", "audit", "--json", "--omit=dev"], "")
+    if "pnpm-lock.yaml" in lockfiles:
+        return ("pnpm audit", ["pnpm", "audit", "--json", "--prod"], "")
+    if "yarn.lock" in lockfiles:
+        return ("yarn audit", None, "not integrated — run `yarn npm audit` (or `yarn audit` on v1)")
+    if "bun.lock" in lockfiles or "bun.lockb" in lockfiles:
+        return ("bun audit", None, "not integrated — run `bun audit`")
+    return ("npm audit", None, "no lockfile to audit")
+
+
+def pip_audit_finding(result):
+    vulns = _json(result)
+    if isinstance(vulns, dict):  # newer pip-audit wraps results
+        vulns = [d for d in vulns.get("dependencies", []) if d.get("vulns")]
+    if not isinstance(vulns, list):
+        raise AuditUnreadable("unexpected output shape")
+    if vulns:
+        fixable = [v for v in vulns
+                   if v.get("fix_versions") or any(x.get("fix_versions") for x in v.get("vulns", []))]
+        return ("high", f"pip-audit: {len(vulns)} vulnerable packages ({len(fixable)} fixable) — run `pip-audit -r requirements.txt` for details")
+    return None
+
+
+def govulncheck_finding(result):
+    out = result.stdout or ""
+    if "Vulnerability" in out:
+        return ("high", "govulncheck found vulnerabilities — run `govulncheck ./...` for details")
+    if result.returncode != 0 or not out.strip():
+        raise AuditUnreadable(f"exit {result.returncode}: {_first_line(result.stderr) or 'no output'}")
+    return None
+
+
+def cargo_audit_finding(result):
+    report = _json(result)
+    if "vulnerabilities" not in report:
+        raise AuditUnreadable("no vulnerability section in output")
+    count = report["vulnerabilities"].get("count", 0)
+    if count:
+        return ("critical", f"cargo audit: {count} vulnerable crates — run `cargo audit` for details")
+    return None
+
+
+def composer_audit_finding(result):
+    report = _json(result)
+    if not isinstance(report, dict) or "advisories" not in report:
+        raise AuditUnreadable("no advisories section in output")
+    advisories = report["advisories"] or {}
+    if advisories:
+        return ("critical", f"composer audit: {len(advisories)} packages with security advisories — run `composer audit` for details")
+    return None
+
+
+def bundle_audit_finding(result):
+    out = (result.stdout or "") + (result.stderr or "")
+    if "Vulnerabilities found" in out:
+        count = len(re.findall(r"^Name:", out, re.M))
+        return ("critical", f"bundle audit: {count or 'multiple'} vulnerable gems — run `bundle audit` for details")
+    # `bundle audit` without the bundler-audit gem exits non-zero with
+    # "Could not find command", which is not the same as finding nothing.
+    if result.returncode != 0:
+        raise AuditUnreadable(f"exit {result.returncode}: {_first_line(out) or 'no output'}")
+    return None
+
+
+def record_audit(tool, interpret, result):
+    try:
+        finding = interpret(result)
+    except AuditUnreadable as e:
+        audits.append((tool, "not run", str(e)))
+        return
+    if finding:
+        add(*finding)
+        audits.append((tool, "found", ""))
+    else:
+        audits.append((tool, "clean", ""))
+
+
+def run_audit(tool, cmd, interpret, timeout=60):
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=root)
+    except FileNotFoundError:
+        audits.append((tool, "not run", f"{cmd[0]} is not installed"))
+        return
+    except subprocess.TimeoutExpired:
+        audits.append((tool, "not run", f"timed out after {timeout}s"))
+        return
+    record_audit(tool, interpret, result)
+
+
+# ---------------------------------------------------------------------------
 # 1. DETECT ECOSYSTEM
 # ---------------------------------------------------------------------------
 
@@ -125,8 +278,8 @@ def check_npm():
             collect_unpinned(ws_deps, label=f" in {os.path.relpath(pj, root)}")
 
     # --- Missing lockfile ---
-    lockfiles = ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb"]
-    has_lock = any(os.path.exists(os.path.join(root, lf)) for lf in lockfiles)
+    lockfiles = [lf for lf in NODE_LOCKFILES if os.path.exists(os.path.join(root, lf))]
+    has_lock = bool(lockfiles)
     if not has_lock:
         add("high", "No lockfile found — installs are non-deterministic and vulnerable to supply chain attacks")
 
@@ -195,25 +348,11 @@ def check_npm():
             add("medium", f"  ... and {len(unused_deps) - 8} more")
 
     # --- npm audit (if available) ---
-    try:
-        result = subprocess.run(
-            ["npm", "audit", "--json", "--omit=dev"],
-            capture_output=True, text=True, timeout=30, cwd=root
-        )
-        if result.returncode != 0 and result.stdout:
-            try:
-                audit = json.loads(result.stdout)
-                vuln_count = audit.get("metadata", {}).get("vulnerabilities", {})
-                critical = vuln_count.get("critical", 0)
-                high = vuln_count.get("high", 0)
-                if critical or high:
-                    add("critical", f"npm audit: {critical} critical, {high} high vulnerabilities — run `npm audit` for details")
-                elif vuln_count.get("moderate", 0):
-                    add("medium", f"npm audit: {vuln_count['moderate']} moderate vulnerabilities")
-            except json.JSONDecodeError:
-                pass
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
+    tool, cmd, reason = node_audit_plan(lockfiles)
+    if cmd is None:
+        audits.append((tool, "not run", reason))
+    else:
+        run_audit(tool, cmd, node_audit_finding(tool), timeout=60)
 
     # --- Postinstall scripts in dependencies (supply chain risk) ---
     node_modules = os.path.join(root, "node_modules")
@@ -270,24 +409,7 @@ def check_python():
             add("info", "pip-audit skipped: no auditable Python manifest (requirements.txt) found")
         return
 
-    try:
-        result = subprocess.run(
-            ["pip-audit", "--format=json", "-r", requirements_path],
-            capture_output=True, text=True, timeout=60, cwd=root
-        )
-        if result.stdout:
-            try:
-                vulns = json.loads(result.stdout)
-                if isinstance(vulns, dict):  # newer pip-audit wraps results
-                    vulns = [d for d in vulns.get("dependencies", []) if d.get("vulns")]
-                if isinstance(vulns, list) and vulns:
-                    fixable = [v for v in vulns
-                               if v.get("fix_versions") or any(x.get("fix_versions") for x in v.get("vulns", []))]
-                    add("high", f"pip-audit: {len(vulns)} vulnerable packages ({len(fixable)} fixable) — run `pip-audit -r requirements.txt` for details")
-            except json.JSONDecodeError:
-                pass
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
+    run_audit("pip-audit", ["pip-audit", "--format=json", "-r", requirements_path], pip_audit_finding)
 
 
 # ---------------------------------------------------------------------------
@@ -302,15 +424,7 @@ def check_go():
         add("high", "No go.sum file — dependency checksums not verified")
 
     # govulncheck (if available)
-    try:
-        result = subprocess.run(
-            ["govulncheck", "-json", "./..."],
-            capture_output=True, text=True, timeout=60, cwd=root
-        )
-        if "Vulnerability" in (result.stdout or ""):
-            add("high", "govulncheck found vulnerabilities — run `govulncheck ./...` for details")
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
+    run_audit("govulncheck", ["govulncheck", "-json", "./..."], govulncheck_finding)
 
 
 # ---------------------------------------------------------------------------
@@ -320,59 +434,22 @@ def check_go():
 def check_rust():
     if not os.path.exists(os.path.join(root, "Cargo.lock")):
         add("high", "No Cargo.lock — builds are non-deterministic (commit the lockfile)")
-    try:
-        result = subprocess.run(
-            ["cargo", "audit", "--json"],
-            capture_output=True, text=True, timeout=60, cwd=root
-        )
-        if result.stdout:
-            try:
-                report = json.loads(result.stdout)
-                count = report.get("vulnerabilities", {}).get("count", 0)
-                if count:
-                    add("critical", f"cargo audit: {count} vulnerable crates — run `cargo audit` for details")
-            except json.JSONDecodeError:
-                pass
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
+    run_audit("cargo audit", ["cargo", "audit", "--json"], cargo_audit_finding)
 
 
 def check_php():
     if not os.path.exists(os.path.join(root, "composer.lock")):
         add("high", "No composer.lock — installs are non-deterministic (commit the lockfile)")
         return
-    try:
-        result = subprocess.run(
-            ["composer", "audit", "--format=json", "--no-interaction"],
-            capture_output=True, text=True, timeout=60, cwd=root
-        )
-        if result.stdout:
-            try:
-                report = json.loads(result.stdout)
-                advisories = report.get("advisories") or {}
-                if advisories:
-                    add("critical", f"composer audit: {len(advisories)} packages with security advisories — run `composer audit` for details")
-            except json.JSONDecodeError:
-                pass
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
+    run_audit("composer audit", ["composer", "audit", "--format=json", "--no-interaction"],
+              composer_audit_finding)
 
 
 def check_ruby():
     if not os.path.exists(os.path.join(root, "Gemfile.lock")):
         add("high", "No Gemfile.lock — installs are non-deterministic (commit the lockfile)")
         return
-    try:
-        result = subprocess.run(
-            ["bundle", "audit", "check"],
-            capture_output=True, text=True, timeout=60, cwd=root
-        )
-        out = (result.stdout or "") + (result.stderr or "")
-        if result.returncode != 0 and "Vulnerabilities found" in out:
-            count = len(re.findall(r"^Name:", out, re.M))
-            add("critical", f"bundle audit: {count or 'multiple'} vulnerable gems — run `bundle audit` for details")
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
+    run_audit("bundle audit", ["bundle", "audit", "check"], bundle_audit_finding)
 
 
 # ---------------------------------------------------------------------------
@@ -447,17 +524,27 @@ def main():
 
     if not issues:
         print("No dependency health issues found.")
+    else:
+        severity_order = {"critical": 0, "high": 1, "medium": 2, "info": 3}
+        issues.sort(key=lambda x: severity_order.get(x[0], 4))
+
+        for severity, msg in issues[:40]:
+            tag = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "info": "INFO"}.get(severity, severity)
+            print(f"  [{tag}] {msg}")
+
+        print(f"\n{len(issues)} dependency issues found.")
+
+    print_audits()
+
+
+def print_audits():
+    if not audits:
         return
-
-    severity_order = {"critical": 0, "high": 1, "medium": 2, "info": 3}
-    issues.sort(key=lambda x: severity_order.get(x[0], 4))
-
-    for severity, msg in issues[:40]:
-        tag = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "info": "INFO"}.get(severity, severity)
-        print(f"  [{tag}] {msg}")
-
-    total = len(issues)
-    print(f"\n{total} dependency issues found.")
+    print("\nVulnerability audits:")
+    for tool, status, detail in audits:
+        print(f"  {tool}: {status}" + (f" — {detail}" if detail else ""))
+    if any(status == "not run" for _, status, _ in audits):
+        print("  'not run' is not 'clean': known vulnerabilities in those dependencies are unchecked.")
 
 
 if __name__ == "__main__":
