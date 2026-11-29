@@ -15,6 +15,8 @@ Review a project or a change the way a senior dev would, with a security enginee
 
 **Verify before you report.** No finding goes into the report unless you have read the actual code at that location and confirmed the problem yourself. Scripts and even dedicated tools produce false positives; one wrong "critical" loses the reader's trust in all the correct findings. If you cannot confirm something but still think it's worth mentioning, label it explicitly as unverified.
 
+**Run it when running is cheap.** Reading establishes what the code says; only running establishes what it does. For a functional bug, try the smallest safe check that exercises the path: an existing test, a five-line script, one request against a dev server. Compare with the base revision when the claim is a regression. A reproduced finding ends the argument, and a failed attempt tells you something too, though less than it seems: one unsuccessful try or a passing unrelated test does not refute a claim. Don't run anything destructive, don't exploit a suspected vulnerability, and don't execute code from a pull request you were asked to review as untrusted.
+
 **A clearance is a claim too.** "Handled correctly", "no issues in this area", "this path is safe" are assertions about the code, and they are the ones a reader acts on by *not looking*. So they take the same bar as an accusation: having read the file is what earns them, and where you didn't, write that the area is uncovered rather than that it is fine. A false positive costs the reader one wasted check; a false all-clear costs them the bug, and it is the easier mistake to make because nobody comes back to argue with it. The shape to watch for is a sibling comparison you only half-verified: two delete paths, one demonstrably cleaning up after itself, and the conclusion that therefore both do.
 
 **Two bars, not one — and conflating them is the quiet failure mode.** Collecting suspicions is cheap and should be greedy: a candidate you dismiss in thirty seconds cost thirty seconds, while one you never generated is invisible forever. Promoting a suspicion to a *finding* is where the bar above applies. So scan and hypothesise liberally, challenge each candidate before it reaches the report, and where something deserves the reader's attention but you could not settle it, keep it and say which part is unconfirmed. Dropping an observation because you weren't certain is the only outcome with no recovery — and certainty is often unavailable for the questions that matter most, because the answer lives in what the product intends rather than in the code.
@@ -28,6 +30,8 @@ Review a project or a change the way a senior dev would, with a security enginee
 Read the file tree (skipping dependencies and build output), the dependency manifest, and the lint, format, type-check and test config. Establish the languages and frameworks, the project type (API, frontend, CLI, library, full-stack), what test infrastructure exists, and whether the service is public-facing, which raises security severity.
 
 Read the project's own rules too: CLAUDE.md, AGENTS.md, CONTRIBUTING, ADRs. You will apply them and question them (Step 5).
+
+For a change, find out what it was supposed to do: the ticket, the PR description, the commit messages, a requirements file. If the user, the branch name or a commit names a ticket and you have a tool for the tracker (the `completo` CLI, `gh issue view`), read it. Stated intent is a claim, not a fact: it tells you what to check, and the code tells you whether it happened. If there is nothing to find, review without it and say so; don't invent requirements.
 
 ### Step 2: Choose the Scope
 
@@ -88,7 +92,30 @@ Then the standing areas:
 - **Naming.** Names that mislead, like a `getUser` that also writes.
 - **Tests.** Complex code with no tests, happy-path-only tests, tests that assert mocks were called instead of behaviour.
 - **Documentation truthfulness.** Do the README and CLAUDE.md describe the project as it is? Check setup commands, documented endpoints, env vars and described structure against the code. Agents trust CLAUDE.md, so an error there compounds.
-- **Framework idioms.** The known anti-patterns of the detected framework (stale closures and missing effect deps in React, mutated props in Vue, N+1 queries in Django, unchecked errors and goroutine leaks in Go), and the ways this codebase misuses its own abstractions.
+- **Language and framework traps.** `references/` holds the failure shapes specific to a language, each with the case where it is fine: `php.md`, `typescript-vue.md` (TypeScript, JavaScript, Vue/Nuxt, React), `go.md`, `python.md`, `sql.md` (also migrations), `rust.md`. Read the ones for the languages in scope, and only those. For a language without a file, apply what you know of its traps, and look for the ways this codebase misuses its own abstractions.
+
+#### What a Change Does to Everything That Uses It
+
+In a diff review, a defect hunt answers "is this code wrong?". The question it skips is "what behaves differently now, and for whom?", and the answer is usually outside the diff: in the callers, the consumers of a field, the scripts that pass a flag. A change can be correct line by line and still break the thing that depended on the old behaviour.
+
+For each behaviour the change alters, name a trigger, then follow the old path and the new path and say what differs. Look for changes outside the stated goal; that is where the surprises are. Then follow the difference outward until the consequence is established or the path is shown to be unaffected:
+
+- **Deleted or renamed** (a function, field, route, flag, config key): search for what still uses the old name, including templates, config, docs, other services and tests. A missing file on the new side says nothing about whether the old one was used.
+- **Changed return value, error or default**: read the callers. Distinguish missing, null, empty, false and error where the callers do.
+- **Config and environment**: precedence, where the value is read (startup or per request), caching, and whether an existing install with the old setting still works.
+- **API and stored data**: who else reads the field, whether old clients and old rows still parse, whether a missing field and an explicit value mean the same thing to consumers.
+- **Refactoring and moves**: compare the two implementations before calling them equivalent. A test with the right name proves nothing until you have read what it asserts.
+- **Timeouts and async**: what is actually bounded, and whether cancellation reaches the work it is meant to stop.
+
+Keep four things apart in the report: a regression the change introduces, a compatibility change it makes on purpose, wider exposure of a weakness that was already there, and behaviour that did not change. A search that found no callers is not proof there are none; say how far you looked.
+
+When two or more behaviours changed and you have evidence for both sides, show them as a table:
+
+| Scenario | Before | After |
+|---|---|---|
+| Status deleted while cards use it | 409, nothing deleted | Status and its 12 cards deleted |
+
+Then close the review with what the author has to do before merging, and nothing else: a **required fix** (the contract that is broken and the sequence that breaks it), an **acceptance check** (setup, steps, and the observable result that means it passes) where the evidence doesn't settle a behaviour that matters, or a **choice** that is really the author's, with your recommendation and the cost of the alternative. Leave the section out when none applies.
 
 #### Destructive Operations & Blast Radius
 
@@ -137,7 +164,7 @@ Structure the report by severity, not by file.
 The format below is the shape of a full-codebase review that turned up findings in several categories. It is a menu, not a form to complete:
 
 - **Drop every section you have nothing for.** No heading followed by "None." The one exception is an area the user asked about by name — if they asked whether the change is secure, the clearance is the answer, so give it along with what you read to earn it.
-- **A diff review leads with the verdict** — fine to commit, or fix these first — and then the findings about the change, in order of severity. If the change is clean, that is most of the review: the verdict, what you checked, and anything the author should do before committing. A few lines is the right length for a few-line change. Short is for what you did not find, never for what you did: a rule the project wrote down for itself (a changelog convention in CLAUDE.md, a CONTRIBUTING checklist) that the change skips is a finding about the change, however small it looks next to a bug — unless the rule itself is the problem, in which case say that (Step 5).
+- **A diff review leads with the verdict** — fine to commit, or fix these first — and then the findings about the change, in order of severity. If the change is clean, that is most of the review: the verdict, what you checked, and anything the author should do before committing. Where the change had requirements, say for each criterion whether the code meets it, misses it or doesn't address it, citing the criterion; where it altered behaviour, include the before/after table and the pre-merge items from Step 4. A few lines is the right length for a few-line change. Short is for what you did not find, never for what you did: a rule the project wrote down for itself (a changelog convention in CLAUDE.md, a CONTRIBUTING checklist) that the change skips is a finding about the change, however small it looks next to a bug — unless the rule itself is the problem, in which case say that (Step 5).
 - **Keep what the change did apart from what was already there.** Reading around a diff turns up older problems, and they are worth a short mention — under their own label, after the findings about the change, and never as a reason to hold the commit. Rate the change on what it does: an existing weakness that the diff merely touches is not this commit's Medium.
 - **Don't fill the tail.** If Minor Issues would only hold remarks that nothing needs changing, leave it out. "What's Good" belongs in a full review, where it corrects the all-negative picture; on a clean diff the verdict already says it.
 
@@ -189,7 +216,7 @@ When in doubt, ask: "what actually happens, to whom, and how likely is it?" — 
 - **Say what happens and why it matters**: "The retry logic swallows errors, so failed requests disappear without a log line", not "this could be better". For a security finding, give the attack scenario.
 - **Show the fix** in a few lines of code when one exists. Enough to communicate the pattern, not a rewrite.
 - **Group repeats**: one finding with five locations, not five findings.
-- **State your confidence**: say "unverified" or "might be" where that is the truth, and call a mild preference a preference.
+- **State how you know**: "reproduced" with the trigger, the check and the result; "read, not run"; or "unverified" with what would settle it. Call a mild preference a preference.
 
 ### Step 7: Present Results
 

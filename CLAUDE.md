@@ -13,6 +13,7 @@ skills/
 ├── code-review/
 │   ├── SKILL.md                — Automated code quality analysis
 │   ├── scripts/                — Dupe detection, inconsistency, complexity, security, doc-drift, cascade map, single-use machinery
+│   ├── references/             — Per-language failure shapes, read only for languages in scope (see Skills Forked from Upstream)
 │   └── evals/                  — Test prompts + assertions for the review behaviours (see Evaluating Skill Changes)
 ├── frontend-design/
 │   └── SKILL.md                — UI design (fork of anthropics/claude-code plugin, see Updating Skills)
@@ -116,6 +117,10 @@ Our additions on top of upstream: the codebase-first section (find the design sy
 Two upstream lines are deliberately dropped as redundant: its standalone "consider written content carefully" pointer (the Writing section covers it) and its `LICENSE.txt` reference (we cite the upstream URL in frontmatter instead, since we don't vendor the file).
 
 Last synced: August 2026 — upstream unchanged since its 2026-06-09 rewrite (`anthropics/skills` 2235be7), verified against both locations.
+
+`code-review/references/` holds five files adapted from [alibaba/open-code-review](https://github.com/alibaba/open-code-review/tree/main/internal/config/rules/rule_docs) (Apache 2.0): `php.md`, `go.md`, `python.md`, `sql.md`, `rust.md`. Each file's header names its source and what changed: their precision-over-recall preamble and tool names are removed, since our Principles cover verification and take the opposite line on collecting candidates. `typescript-vue.md` is ours; their TS/JS file is a style list. Upstream has 70 such files of uneven quality, so add a language by reading theirs first and taking it only if it lists concrete failure shapes with their exceptions. The behaviour-and-impact section of SKILL.md borrows the idea from their analysis prompt, not the text.
+
+Imported at commit d4f568f, November 2026.
 
 ## Conventions
 
