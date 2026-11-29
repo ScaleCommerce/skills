@@ -96,6 +96,22 @@ check("documented", sorted(cd.env_vars_documented(
     "Set `DATABASE_URL`: the DSN.\nNOTE: read this.\n- `API_KEY` - the key\n")),
     ["API_KEY", "DATABASE_URL"])
 
+# Both from a review of a Rust repo, where the reviewers had to discard them.
+print("\nFalse positives a review had to debunk")
+check("cmake -D flags are not env vars", sorted(cd.env_vars_documented(
+    "cmake -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release ..\nexport LIBJXL_DIR=/opt/jxl\n")),
+    ["LIBJXL_DIR"])
+check("a variable explained in a sentence is documented",
+      sorted(cd.env_vars_mentioned({"IMGOPT_MAX_PIXELS", "TOL_S2", "NOT_THERE"},
+             "The cap is read from `IMGOPT_MAX_PIXELS` at startup. Set TOL_S2 to widen.")),
+      ["IMGOPT_MAX_PIXELS", "TOL_S2"])
+check("a longer name containing it is not a mention",
+      sorted(cd.env_vars_mentioned({"API_KEY"}, "Set MY_API_KEY_OLD first.")), [])
+
+check("toolchain-provided variables need no documentation",
+      cd.env_drift({"DB_URL"}, {"DB_URL", "CARGO_FEATURE_AVIF", "NODE_ENV", "GITHUB_SHA", "MY_KEY"})[1],
+      ["MY_KEY"])
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} failing: {', '.join(FAILURES)}")

@@ -60,8 +60,24 @@ def env_vars_declared(content):
 
 
 def env_vars_documented(content):
-    found = set(re.findall(r'[`"\']?([A-Z][A-Z0-9_]{2,})[`"\']?\s*[-=:]', content))
+    """Names a doc presents as variables: `NAME=`, `NAME:`, `NAME -`.
+
+    Not preceded by `-`, `=` or a word character: `-DBUILD_TESTING=OFF` is a
+    cmake flag and its value, and was being reported as an env var called
+    DBUILD_TESTING.
+    """
+    found = set(re.findall(r'(?<![\w=-])[`"\']?([A-Z][A-Z0-9_]{2,})[`"\']?\s*[-=:]', content))
     return found - DOC_NOISE
+
+
+def env_vars_mentioned(names, text):
+    """The subset of `names` that appears anywhere in `text` as a whole word.
+
+    "Is this variable documented?" has to accept any mention. Requiring the
+    `NAME=` shape reported IMGOPT_MAX_PIXELS as undocumented while CLAUDE.md
+    explained it in a sentence.
+    """
+    return {n for n in names if re.search(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])', text)}
 
 
 def nuxt_var_configured(var, config_tokens):
@@ -88,6 +104,16 @@ def nuxt_var_configured(var, config_tokens):
     return reachable[-1]
 
 
+# Set by the toolchain or the platform, not by whoever deploys the project, so
+# a README has no reason to list them.
+PROVIDED_PREFIXES = ('CARGO_', 'GITHUB_', 'RUNNER_', 'NPM_', 'CI_')
+PROVIDED_NAMES = frozenset('NODE_ENV HOME PATH USER PWD TMPDIR OUT_DIR'.split())
+
+
+def is_provided(name):
+    return name in PROVIDED_NAMES or name.startswith(PROVIDED_PREFIXES)
+
+
 def env_drift(documented, used, in_template=frozenset()):
     """(documented_not_used, used_not_documented), each sorted.
 
@@ -101,7 +127,8 @@ def env_drift(documented, used, in_template=frozenset()):
     # Only flag env-var-looking names (at least one underscore or common prefix)
     documented_not_used = {v for v in documented - used - in_template
                            if '_' in v or v.startswith(('NUXT_', 'NEXT_', 'VITE_', 'DATABASE_', 'AUTH_'))}
-    used_not_documented = {v for v in used - documented - in_template if '_' in v}
+    used_not_documented = {v for v in used - documented - in_template
+                           if '_' in v and not is_provided(v)}
     # Sorted, because slicing a set reported a different five on every run.
     return sorted(documented_not_used), sorted(used_not_documented)
 
@@ -307,7 +334,9 @@ def main(root):
     # A variable is undocumented when *no* doc mentions it. Asking each doc
     # separately repeated the same five names under README, CLAUDE.md and every
     # file in docs/, none of which claims to be the env reference.
-    _, undocumented = env_drift(all_doc_env_vars, used_env_vars, template_env_vars)
+    mentioned = env_vars_mentioned(used_env_vars, '\n'.join(docs.values()))
+    _, undocumented = env_drift(all_doc_env_vars, used_env_vars,
+                                template_env_vars | mentioned)
     if undocumented:
         print("\n--- Env vars read by code, mentioned in no doc or env template ---")
         for var in undocumented[:15]:

@@ -110,6 +110,12 @@ check("found", state(dp.cargo_audit_finding, result({"vulnerabilities": {"count"
 check("no advisory db", state(dp.cargo_audit_finding, result("", 1, "error: couldn't fetch")),
       ("not run", None))
 
+dp.audits.clear()
+dp.record_audit("cargo audit", dp.cargo_audit_finding,
+                result("", 101, "error: no such command: `audit`"))
+check("subcommand missing, with the fix", dp.audits[0],
+      ("cargo audit", "not run", "cargo-audit is not installed (`cargo install cargo-audit`)"))
+
 print("\nbundle audit")
 check("clean", state(dp.bundle_audit_finding, result("No vulnerabilities found")), ("clean", None))
 check("found", state(dp.bundle_audit_finding,
@@ -130,6 +136,19 @@ dp.audits.clear()
 dp.run_audit("slow audit", [sys.executable, "-c", "import time; time.sleep(5)"],
              dp.npm_audit_finding, timeout=0.2)
 check("timeout", dp.audits[0][:2], ("slow audit", "not run"))
+
+# The checks only looked at the repo root. ssim-optimizer keeps its crate in
+# imgopt/, so the script said "No recognized package manager found" and three
+# reviewers reported that it has no Cargo support.
+print("\nManifests below the root")
+check("crate in a subfolder", dp.nested_projects(
+    ["README.md", "imgopt/Cargo.toml", "imgopt/src/lib.rs", "bench/run.py"]), ["imgopt"])
+check("outermost only", dp.nested_projects(
+    ["app/package.json", "app/packages/ui/package.json", "api/composer.json"]), ["api", "app"])
+check("root manifest is not nested", dp.nested_projects(["package.json", "src/a.ts"]), [])
+check("fixtures are not projects", dp.nested_projects(
+    ["tests/fixtures/demo/package.json", "svc/go.mod"]), ["svc"])
+check("too deep to be the project", dp.nested_projects(["a/b/c/d/Cargo.toml"]), [])
 
 print()
 if FAILURES:

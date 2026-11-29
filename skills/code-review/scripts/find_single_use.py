@@ -17,6 +17,8 @@ Names are matched as whole words anywhere in the repo, with no import
 resolution. That errs toward silence: a name that also appears in an unrelated
 file counts as referenced. Go is left out of the export check on purpose — its
 exports are per package, and `staticcheck`/`unused` already answer this.
+Rust is included even though rustc warns about dead private code: it says
+nothing about `pub` items, which is where an unused API surface collects.
 Env vars read but never documented are `check_docs.py`'s job, not this one's.
 """
 import os
@@ -27,11 +29,11 @@ from collections import Counter, defaultdict
 from common import is_test_path, iter_source_files, read_text
 
 SOURCE_EXTS = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.vue', '.svelte', '.py',
-               '.php', '.java', '.kt', '.cs')
+               '.php', '.java', '.kt', '.cs', '.rs')
 # Files that can reference a name without declaring any: templates and the
 # config a framework wires services from.
 REFERENCE_EXTS = SOURCE_EXTS + ('.html', '.twig', '.yaml', '.yml', '.json', '.xml',
-                                '.toml', '.neon', '.go', '.rb')
+                                '.toml', '.neon', '.go', '.rb', '.c', '.cc', '.cpp', '.h')
 JS_EXTS = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.vue', '.svelte')
 
 MAX_PER_SECTION = 25
@@ -50,6 +52,23 @@ JS_EXPORT_RE = re.compile(
     r'^export\s+(?:declare\s+)?(?:async\s+)?'
     r'(?:function\*?|class|const|let|var|type|interface|enum)\s+([A-Za-z_$][\w$]*)',
     re.MULTILINE)
+# Rust: a trait, the types that implement it, and every `pub` item. The first
+# version skipped `.rs` entirely, so on a Rust repo it printed "No single-use
+# candidates found" — which read as a clean result for a check that never ran.
+RS_TRAIT_RE = re.compile(r'^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(\w+)',
+                         re.MULTILINE)
+RS_IMPL_RE = re.compile(
+    r'^[ \t]*(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+(?:[\w:]+::)?(\w+)(?:<[^>{]*>)?\s+for\s+'
+    r'(?:[\w:]+::)?(\w+)', re.MULTILINE)
+RS_PUB_RE = re.compile(
+    r'^[ \t]*pub(?:\([^)]*\))?\s+(?:(?:async|unsafe|const|extern\s+"[^"]*")\s+)*'
+    r'(?:fn|struct|enum|trait|type|const|static)\s+([A-Za-z_]\w*)', re.MULTILINE)
+# Attributes that hand the item to something other than Rust callers: FFI
+# exports, test and bench harnesses, macro-registered commands and routes.
+RS_WIRED_ATTR = re.compile(r'#\[(no_mangle|export_name|test|bench|tokio::|wasm_bindgen|'
+                           r'tauri::|get|post|put|delete|patch|route|proc_macro|pyfunction|'
+                           r'pymethods|pyclass|napi|uniffi)')
+
 PY_DEF_RE = re.compile(r'^(?:async\s+)?(?:def|class)\s+([A-Za-z]\w*)', re.MULTILINE)
 
 # Names a framework calls by convention. Nothing imports them and they are
@@ -130,6 +149,13 @@ def collect_types(files):
                     if not PY_ABSTRACT.fullmatch(base):
                         children[base].append((name, path, is_abs))
             continue
+        if ext == '.rs':
+            for m in RS_TRAIT_RE.finditer(text):
+                declared[m.group(1)] += 1
+                abstract[m.group(1)] = (path, text[:m.start()].count('\n') + 1)
+            for m in RS_IMPL_RE.finditer(text):
+                children[m.group(1)].append((m.group(2), path, False))
+            continue
         for m in CLASS_RE.finditer(text):
             mods, kind, name, header = m.groups()
             line = text[:m.start()].count('\n') + 1
@@ -191,6 +217,14 @@ def collect_exports(files):
                         r'__all__\s*=[^\]]*["\']' + name + r'["\']', text):
                     continue
                 out.append((name, path, line, 'def'))
+        elif ext == '.rs':
+            lines = text.split('\n')
+            for m in RS_PUB_RE.finditer(text):
+                line = text[:m.start()].count('\n') + 1
+                before = lines[line - 2].strip() if line >= 2 else ''
+                if RS_WIRED_ATTR.match(before) or m.group(1) == 'main':
+                    continue
+                out.append((m.group(1), path, line, 'export'))
         elif ext == '.php':
             for m in CLASS_RE.finditer(text):
                 mods, kind, name, header = m.groups()
@@ -249,6 +283,11 @@ PASS_BLOCK = re.compile(
 PASS_ARROW = re.compile(
     r'^[ \t]*(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s+)?\(([^()]*)\)\s*(?::[^=]+)?=>\s*'
     + _CALLEE + r'\s*;?[ \t]*$', re.MULTILINE)
+# Rust: the body is one expression, usually without `return` or a semicolon.
+PASS_RS = re.compile(
+    r'^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)\s*'
+    r'(?:<[^>{]*>)?\s*\(([^()]*)\)[^{;]*\{\s*(?:return\s+)?' + _CALLEE + r'\s*;?\s*\}',
+    re.MULTILINE)
 PASS_PY = re.compile(
     r'^[ \t]*(?:async\s+)?def\s+(\w+)\s*\(([^()]*)\)[^:\n]*:\s*\n'
     r'[ \t]+return\s+' + _CALLEE + r'[ \t]*\n(?![ \t]+\S)', re.MULTILINE)
@@ -287,7 +326,7 @@ def _param_name(param):
     if php:
         return php[-1]
     param = param.split(':')[0].strip().rstrip('?')
-    return param.split()[-1].lstrip('*.') if param else ''
+    return param.split()[-1].lstrip('*.&') if param else ''
 
 
 def pass_throughs(files):
@@ -297,13 +336,14 @@ def pass_throughs(files):
         ext = os.path.splitext(path)[1]
         if ext not in SOURCE_EXTS or is_test_path(path):
             continue
-        patterns = (PASS_PY,) if ext == '.py' else (PASS_BLOCK, PASS_ARROW)
+        patterns = ((PASS_PY,) if ext == '.py' else (PASS_RS,) if ext == '.rs'
+                    else (PASS_BLOCK, PASS_ARROW))
         for pattern in patterns:
             for m in pattern.finditer(text):
                 name, params, callee, args = m.groups()
                 names = [_param_name(p) for p in _split_args(params)]
                 names = [n for n in names if n not in ('self', 'cls')]
-                passed = [a.lstrip('$*.') for a in _split_args(args)]
+                passed = [a.lstrip('$*.&') for a in _split_args(args)]
                 # No parameters means a getter or a factory, which is a
                 # different thing; reordered or computed arguments mean the
                 # wrapper adapts something and is doing a job.

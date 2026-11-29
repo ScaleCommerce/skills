@@ -179,6 +179,51 @@ check("names a builtin",
 check("no parameters is a getter",
       passes({"a.ts": "function now() {\n  return clock.now()\n}\n"}), [])
 
+# --- Rust -------------------------------------------------------------------
+# The script skipped `.rs` entirely, so a Rust repo got "No single-use
+# candidates found": a clean-looking answer from a check that never ran. Two
+# review agents noticed and fell back to grep.
+
+print("\nRust")
+check("trait with one impl",
+      single({"src/store.rs": "pub trait Store {\n    fn put(&self);\n}\n",
+              "src/disk.rs": "impl Store for DiskStore {\n    fn put(&self) {}\n}\n"}),
+      [("Store", "DiskStore", 0)])
+check("trait with two impls",
+      single({"src/store.rs": "pub trait Store {\n    fn put(&self);\n}\n",
+              "src/a.rs": "impl Store for DiskStore {}\nimpl<T> Store for Cache<T> {}\n"}),
+      [])
+# Implementing someone else's trait says nothing about our own abstractions.
+check("std trait impl is not ours",
+      single({"src/a.rs": "impl Drop for Session {\n    fn drop(&mut self) {}\n}\n"}), [])
+RS_LIB = """pub fn used(a: u32) -> u32 { a }
+
+pub fn dead(a: u32) -> u32 { a }
+
+pub fn local_only(a: u32) -> u32 { a }
+
+fn private_helper() -> u32 { local_only(1) }
+
+#[no_mangle]
+pub extern "C" fn ffi_entry() {}
+
+pub fn main() {}
+"""
+check("pub items",
+      unref({"src/lib.rs": "pub use crate::util::used;\n", "src/util.rs": RS_LIB}),
+      [("dead", "dead"), ("own-file", "local_only")])
+check("forwarding fn",
+      passes({"src/codec.rs": "pub fn decode_jpeg(bytes: &[u8]) -> Result<Image> {\n"
+                              "    crate::cjpegli::decode_jpeg_rgb(bytes)\n}\n"}),
+      [("decode_jpeg", "crate::cjpegli::decode_jpeg_rgb")])
+check("method forwarding past self",
+      passes({"src/a.rs": "impl A {\n    fn get(&self, key: &str) -> Option<u8> {\n"
+                          "        self.inner.lookup(key)\n    }\n}\n"}),
+      [("get", "self.inner.lookup")])
+check("fn that adds an argument does a job",
+      passes({"src/a.rs": "fn run(cli: &Cli) -> Result<()> {\n    run_with_target(cli, cli.target)\n}\n"}),
+      [])
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} failing: {', '.join(FAILURES)}")

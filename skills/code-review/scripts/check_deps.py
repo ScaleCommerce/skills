@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import iter_source_files, read_text
+from common import is_test_path, iter_source_files, read_text
 
 root = sys.argv[1] if len(sys.argv) > 1 else "."
 issues = []  # (severity, message)
@@ -119,6 +119,9 @@ def govulncheck_finding(result):
 
 
 def cargo_audit_finding(result):
+    # cargo is installed but the audit subcommand is a separate crate.
+    if "no such command" in (result.stderr or ""):
+        raise AuditUnreadable("cargo-audit is not installed (`cargo install cargo-audit`)")
     report = _json(result)
     if "vulnerabilities" not in report:
         raise AuditUnreadable("no vulnerability section in output")
@@ -500,12 +503,60 @@ def check_ci_supply_chain():
 # MAIN
 # ---------------------------------------------------------------------------
 
+MANIFESTS = frozenset(("package.json", "requirements.txt", "pyproject.toml", "Pipfile",
+                       "go.mod", "Cargo.toml", "composer.json", "Gemfile"))
+MAX_NESTED = 10
+
+
+def nested_projects(paths, max_depth=3):
+    """Outermost directories below the root that hold a dependency manifest.
+
+    `paths` are repo-relative file paths. Every check in this script looks at
+    the root only, so a repo that keeps its crate in `imgopt/` or its app in
+    `backend/` got "No recognized package manager found" and no audit — which
+    three reviewers read as "this tool does not support Cargo".
+    """
+    dirs = set()
+    for rel in paths:
+        parts = rel.replace(os.sep, "/").split("/")
+        if 2 <= len(parts) <= max_depth + 1 and parts[-1] in MANIFESTS:
+            d = "/".join(parts[:-1])
+            if not is_test_path(d + "/"):
+                dirs.add(d)
+    return sorted(d for d in dirs
+                  if not any(d != o and d.startswith(o + "/") for o in dirs))
+
+
 def main():
+    nested = nested_projects(os.path.relpath(p, root) for p in iter_source_files(root))
+
     if not ecosystems:
-        print("No recognized package manager found (package.json, requirements.txt, go.mod, etc.)")
+        if not nested:
+            print("No recognized package manager found (package.json, requirements.txt, go.mod, etc.)")
+        else:
+            print(f"No manifest at the root; checking {len(nested[:MAX_NESTED])} nested project(s).")
+        # Each nested project is a full run of this script on that directory:
+        # the checks read module-level paths, so a fresh process is the honest
+        # way to point them somewhere else.
+        for d in nested[:MAX_NESTED]:
+            print(f"\n===== {d}/ =====")
+            sys.stdout.flush()
+            subprocess.run([sys.executable, os.path.abspath(__file__), os.path.join(root, d)])
+        if len(nested) > MAX_NESTED:
+            print(f"\nNot covered: {len(nested) - MAX_NESTED} more nested project(s): "
+                  + ", ".join(nested[MAX_NESTED:]))
+        # CI workflows live at the root whether or not a manifest does.
+        check_ci_supply_chain()
+        if issues:
+            print("\n===== repository root =====")
+            for severity, msg in issues[:40]:
+                print(f"  [{severity.upper()}] {msg}")
         return
 
     print(f"Detected ecosystems: {', '.join(ecosystems)}")
+    if nested:
+        print("Not covered: manifests also exist in " + ", ".join(d + "/" for d in nested[:MAX_NESTED])
+              + ". Workspace members are checked from the root; run this script on any that are separate projects.")
 
     if "npm" in ecosystems:
         check_npm()
