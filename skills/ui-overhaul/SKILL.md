@@ -1,6 +1,6 @@
 ---
 name: ui-overhaul
-description: "Audit and consolidate a web app's UI: measure visual drift (hardcoded colors, ad-hoc font sizes, duplicated spacing literals, hand-maintained dark-mode twins, N spellings of one component, hand-rolled copies of the UI library's own button/input re-typed inline, reaching past your own wrapper to the library's raw component, one composite rebuilt from library calls in N files, the same kind of object presented as a modal on one screen and a panel on another, inconsistent action-row order, alignment and commit contract, inconsistent or doubled focus rings and hover states, controls styled for the mouse but not the keyboard), establish a semantic design-token layer, migrate the markup to it, unify duplicated UI into shared primitives, and run hierarchy and polish passes per surface. Also audits the project's own design rules (CLAUDE.md / AGENTS.md) and guard tests in both directions — too strict (rules that veto design ideas) or too loose (rules that sound binding but catch nothing). Use this skill whenever the user wants to clean up, unify, or systematize an app's UI, design, or styling — phrases like 'make the design consistent', 'the UI is a mess', 'every screen looks different', 'clean up the frontend', 'extract a design system', 'design tokens', 'dark mode is painful to maintain', 'UI audit', 'consolidate components', 'make it look professional', 'polish pass', 'the focus ring looks wrong', 'hover behaves differently on every screen', or 'should this be a modal or a panel' — and when they ask whether their design rules or guard tests have gone too far or aren't pulling their weight. Also trigger when a restyle or redesign request reveals organic growth (many one-off styles) rather than one bad screen. Works best on Tailwind projects; includes guidance for plain CSS."
+description: "Audit and consolidate a web app's UI: measure visual drift (hardcoded colors, ad-hoc font sizes, duplicated spacing literals, hand-maintained dark-mode twins, N spellings of one component, hand-rolled copies of the UI library's own button/input re-typed inline, reaching past your own wrapper to the library's raw component, one composite rebuilt from library calls in N files, the same kind of object presented as a modal on one screen and a panel on another, inconsistent action-row order, alignment and commit contract, inconsistent or doubled focus rings and hover states, controls styled for the mouse but not the keyboard), establish a semantic design-token layer, migrate the markup to it, unify duplicated UI into shared primitives, and run hierarchy and polish passes per surface. Also audits the project's own design rules (CLAUDE.md / AGENTS.md) and guard tests, and prunes them: rules an agent invented mid-work that are arbitrary, over-engineered or block good design get deleted, as do rules that are too strict (they veto design ideas) or too loose (they sound binding but catch nothing) — use it for 'too many design rules', 'the agent keeps inventing UI rules', 'the rules make the design worse'. Use this skill whenever the user wants to clean up, unify, or systematize an app's UI, design, or styling — phrases like 'make the design consistent', 'the UI is a mess', 'every screen looks different', 'clean up the frontend', 'extract a design system', 'design tokens', 'dark mode is painful to maintain', 'UI audit', 'consolidate components', 'make it look professional', 'polish pass', 'the focus ring looks wrong', 'hover behaves differently on every screen', or 'should this be a modal or a panel' — and when they ask whether their design rules or guard tests have gone too far or aren't pulling their weight. Also trigger when a restyle or redesign request reveals organic growth (many one-off styles) rather than one bad screen. Works best on Tailwind projects; includes guidance for plain CSS."
 ---
 
 # UI Overhaul Skill
@@ -19,7 +19,9 @@ Take a UI that grew organically and consolidate it into one that reads as design
 
 **Saturation is a budget.** Chrome — navigation, borders, headers, buttons at rest — stays neutral; the saturated pixels carry data (status, identity, priority, warnings). When everything is colored, color says nothing. This is what makes a dense tool read as an instrument panel instead of a circus.
 
-**Record mechanisms, not verdicts.** When you decide something (and especially when you *reject* something), write down the checkable reason where the next reader will look — in the component, next to the token, in the commit. "A full-width rule crosses the avatar gutter" is a mechanism a future redesign can test its idea against; "no lines between comments" is a verdict that bans things nobody evaluated. Scope every rejection to its premise.
+**Record mechanisms, not verdicts.** When you decide something (and especially when you *reject* something), write down the checkable reason where the next reader will look — in the component, next to the token, in the commit. "A full-width rule crosses the avatar gutter" is a mechanism a future redesign can test its idea against; "no lines between comments" is a verdict that bans things nobody evaluated. Scope every rejection to its premise. And keep the record local: a decision noted beside the code it concerns is documentation, while the same sentence promoted into CLAUDE.md is legislation for every future screen.
+
+**Rules are drift too.** Design rules pile up the way one-off styles do — each added in the middle of some task, each locally reasonable, nobody ever deciding the set. Past a certain count they stop producing consistency and start producing its opposite, because no session can hold them all and each obeys a different subset. A rule has to earn its place; one that is arbitrary, over-engineered, or standing in front of a better design gets deleted, not worked around (see "Auditing the rule system").
 
 ## Process
 
@@ -66,7 +68,7 @@ Take a UI that grew organically and consolidate it into one that reads as design
 
 6. **Spot-check contrast** with `contrast.py` on the real pairs found in steps 2–5.
 
-7. **Audit the rule system itself** — CLAUDE.md / AGENTS.md design sections, guard tests, custom lint rules (see "Auditing the rule system" below). The drift scan is the cross-check in both directions: a loud scan under strict-sounding rules means the rules aren't actually enforced; a quiet scan plus a history of design work stalling against green tests means they're a cage.
+7. **Audit the rule system itself** — CLAUDE.md / AGENTS.md design sections, guard tests, custom lint rules (see "Auditing the rule system" below). Count the rules and find out who wrote each one before judging any of them; the pile is a finding in its own right. The drift scan is the cross-check in both directions: a loud scan under strict-sounding rules means the rules aren't actually enforced; a quiet scan plus a history of design work stalling against green tests means they're a cage.
 
 8. **Write the report** (format below) and stop for approval of the phased plan. On explicit "just fix it" instructions, present the summary numbers and proceed.
 
@@ -110,6 +112,7 @@ With the vocabulary in place, polish each key surface (main view, detail view/pa
 - **Metadata is quieter than content**: a byline smaller than the text it introduces; timestamps behind tooltips carrying the exact moment; action buttons quiet at rest, reachable by keyboard (`focus-within`).
 - Density is a feature in a work tool — tighten toward the data, not toward whitespace for its own sake.
 - **Record each surface's decisions in the component** as mechanisms with measurements, including the alternatives tried and *why* they failed.
+- **When a rule stands in front of the better design, the design is the evidence.** Build the better version, look at it in both modes, and if it holds up, propose deleting the rule — say which rule, show the screenshot. Neither of the quiet options is acceptable: silently obeying ships the worse screen and leaves the rule to block the next person, and silently breaking it leaves a rules document that lies.
 
 ### Phase 5 — Verify like a user
 
@@ -154,9 +157,11 @@ icon-only controls with no accessible name]
 [Collapsed token steps, hand-maintained twins, invisible borders/hovers]
 
 ## Rule system health
-[Verdict per rule source (CLAUDE.md/AGENTS.md sections, each guard test): sound /
-too strict / too loose — with the specific signal, and the rewrite or deletion
-each failing rule owes]
+[Rule count per source (CLAUDE.md/AGENTS.md sections, guard tests, lint rules)
+and how many were invented mid-work rather than decided by the user. Then every
+rule in one of four lists, each entry with its signal: delete / move into a
+token, component or guard / keep / ask the user (rules they set that fail a
+test). Close with the count before and the count proposed]
 
 ## Proposed token layer
 [Sketch: surface/text roles, the collapsed type scale with jobs, elevation ramp,
@@ -169,6 +174,27 @@ geometry tokens — with the audit numbers that justify each]
 ## Auditing the rule system
 
 A project's design rules (CLAUDE.md / AGENTS.md), guard tests, and custom lint rules are part of the UI: they decide what the next design session is allowed to try. Both failure directions are real, both have shipped, and each has checkable signals — judge rules by these, not by tone.
+
+### Start with the pile: how many rules, and who wrote them
+
+The two lists further down judge one rule at a time, and a rule system can fail while every rule in it looks reasonable. The usual way it happens: an agent solves one problem on one screen and writes the solution down as a law — "cards use 12px padding", "never an icon on a primary button", "section labels are uppercase except inside panels". Nobody decided these. They are session residue, a note-to-self promoted to legislation. The next session reads them as the user's wishes, bends its design around them, and adds its own. Fifty rules later nobody, human or model, holds them all at once; each session obeys a different subset, so the rules now *produce* the inconsistency they were written to prevent, and every new screen pays for cross-checking against them.
+
+So measure before judging. Count the rules per source. Then run `git log` / `git blame` on the rules files: a rule that arrived in the same commit as the feature it describes was invented during that work; a rule the user or team stated is a decision. Where history can't tell you, ask the user — "did you decide these, or did they accumulate?" is a cheap question, and the answer usually condemns most of the list at once.
+
+**The burden of proof is on the rule.** A rule the user set stays unless they agree to drop it — challenge it in the report, as a question. A rule invented mid-work has no such standing. It is deleted unless it survives all of these:
+
+- **What breaks if it is gone?** Name the concrete defect that would come back, with a site. "Consistency" is not an answer; if a token or a shared component already makes the wrong thing hard to write, the rule adds nothing.
+- **Is it one incident generalized?** A rule derived from a single screen is a measurement of that screen — the second-file test, applied to rules. It belongs in a comment in that component, if anywhere.
+- **Does it restate the code?** Prose saying what the token or component already does is a second copy, and it will drift from the first. The primitive is the rule.
+- **Is it more machinery than the problem?** Conditions, exceptions to exceptions, a lookup table for choosing a padding, a three-step procedure before adding a button. If applying the rule takes longer than making the decision fresh, someone with taste does better without it.
+- **Does it collide with another rule?** Then each session picks a winner, and picks differently. At most one of the pair survives; often neither.
+- **Does it block a design that is plainly better?** Then the rule is the defect. Don't carve an exemption — that keeps the rule in place to block the next idea and adds a list to maintain.
+
+**Survivors move down, not into better prose.** A token or component that makes the right thing the default beats a guard that catches the wrong thing, which beats a sentence asking people to remember. What stays in prose is the handful of decisions about *this product* that cannot be read off the code, short enough to read in one sitting and keep in your head. A rules section a fraction of its former size is the expected result, and the before/after count goes in the report next to the other drift numbers.
+
+**Deleting means deleting.** No commenting out, no "legacy rules" appendix — git keeps the history. Remove the guard tests and lint rules that enforced a deleted rule in the same change, or CI goes on enforcing a rule nobody can read. Like everything else in Phase 0, the deletions are proposed in the report and carried out once approved.
+
+The signals below are for the rules still standing after that.
 
 **Too strict — the rules veto design ideas.** Signals:
 
@@ -188,13 +214,14 @@ A project's design rules (CLAUDE.md / AGENTS.md), guard tests, and custom lint r
 
 **The four-condition test** for any single rule: it (1) names a mechanism, not a conclusion; (2) is enforced by something that *recomputes* the property rather than restating the value; (3) carries a measurement, a file reference, or a test; (4) is applied everywhere it is recorded. Failing all four → delete it, don't soften it. Failing some → rewrite to pass.
 
-**Remedies.** Too strict: rewrite verdicts as mechanisms scoped to their premises, give every guard a named exemption list, and state the amendment workflow *in the rules document itself* ("a failing guard asks for a reason, not a retreat"). Too loose: don't write more prose — encode the two or three highest-value invariants as recomputing guards (contrast, raw palette, cross-file duplication) and leave taste to the surface passes.
+**Remedies.** Deletion comes first in both directions; rewriting is for a rule that has already shown it prevents a real defect. Too strict: rewrite verdicts as mechanisms scoped to their premises, give every guard a named exemption list, and state the amendment workflow *in the rules document itself* ("a failing guard asks for a reason, not a retreat"). Too loose: don't write more prose — encode the two or three highest-value invariants as recomputing guards (contrast, raw palette, cross-file duplication) and leave taste to the surface passes.
 
 ## Consolidation must not freeze the design
 
 The audit section above describes how to *detect* an over- or under-constrained rule system; this is how to avoid writing one. Lessons paid for the hard way — a consolidation pass that overshoots turns into a cage that blocks the next good idea:
 
 - **Build the amendment path in from the start.** Every convention you introduce gets its exemption list and a sentence in the rules document saying a failing guard asks for a written reason, not a retreat. Every rejection you record gets its mechanism and its premise, so the next redesign knows when it's re-opened.
+- **Leave fewer rules than you found.** This skill's own work is the most likely source of the next pile: every phase produces decisions, and writing each into CLAUDE.md feels like diligence. A decision goes beside the code it concerns. It becomes a project rule only when the user asks for one, or when the same decision has come up a second time and no token, component or guard can carry it. Before adding a rule, run it through the same tests an inherited one has to pass.
 - **Don't gold-plate the rulebook.** Meta-work (rules, guards, docs about the system) serves the pixels. If successive commits produce no visible change, return to a surface.
 - **Closed scales need a pressure valve.** A display moment, a brand gradient, an expressive empty state — deliberate exceptions, written down, are what keep the system from flattening the app into beige. An instrument panel still has one signature interaction where it's allowed to be theatrical.
 
